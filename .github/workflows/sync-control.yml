@@ -1,0 +1,116 @@
+# .github/workflows/sync-control.yml
+name: Sync CFPilot control
+
+on:
+  schedule:
+    # GitHub Actions cron 按 UTC 解析。
+    # “每天 5 点”若指北京时间(UTC+8) → 0 21 * * *
+    # 若指 UTC 5 点                 → 0 5 * * *
+    - cron: "0 21 * * *"
+  workflow_dispatch:        # Actions 页面手动触发按钮
+    inputs:
+      force:
+        description: "忽略哈希比对，强制重新下载并解压"
+        required: false
+        type: choice
+        default: "false"
+        options: ["false", "true"]
+
+permissions:
+  contents: write           # 需要把解压结果 push 回本仓库
+
+concurrency:
+  group: sync-cfpilot-control
+  cancel-in-progress: false
+
+env:
+  SRC_REPO: xmwengxing/CFPilot
+  SRC_REF: main                       # 源分支，按需改成实际默认分支
+  SRC_FILE: CFPilot-control.zip       # 源仓库根目录下的文件
+  HASH_FILE: .cache/control.sha256    # 本仓库中记录的“上次版本指纹”
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download zip from source repo root
+        run: |
+          url="https://raw.githubusercontent.com/${SRC_REPO}/${SRC_REF}/${SRC_FILE}"
+          echo "GET $url"
+          curl -fsSL --retry 3 --retry-delay 5 -o control.zip "$url"
+          test -s control.zip || { echo "下载失败或文件为空"; exit 1; }
+          NEW_HASH=$(sha256sum control.zip | awk '{print $1}')
+          echo "new_hash=$NEW_HASH" >> "$GITHUB_ENV"
+          echo "上游文件 SHA256: $NEW_HASH"
+
+      - name: Compare with last synced version
+        id: check
+        run: |
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "force=true"   >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OLD_HASH=""
+          if [ -f "$HASH_FILE" ]; then
+            OLD_HASH=$(tr -d '[:space:]' < "$HASH_FILE")
+          fi
+          echo "old_hash=$OLD_HASH"
+          if [ -z "$OLD_HASH" ]; then
+            echo "首次获取，执行解压"
+            echo "changed=true"  >> "$GITHUB_OUTPUT"
+            echo "force=false"   >> "$GITHUB_OUTPUT"
+          elif [ "$OLD_HASH" != "$new_hash" ]; then
+            echo "检测到更新，执行解压"
+            echo "changed=true"  >> "$GITHUB_OUTPUT"
+            echo "force=false"   >> "$GITHUB_OUTPUT"
+          else
+            echo "内容未变化，跳过本次同步"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "force=false"   >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Unzip to repository root
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          mkdir -p /tmp/ctl && unzip -q -o control.zip -d /tmp/ctl
+          # 兼容两种打包结构：zip 内只有一个顶层目录时先“拍平”，再铺到仓库根
+          top_count=$(find /tmp/ctl -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$top_count" -eq 1 ] && [ -d "/tmp/ctl/$(ls /tmp/ctl)" ]; then
+            inner="/tmp/ctl/$(ls /tmp/ctl)"
+          else
+            inner="/tmp/ctl"
+          fi
+          cp -a "$inner"/. "$GITHUB_WORKSPACE"/
+          rm -rf control.zip
+
+      - name: Record hash + commit & push
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          mkdir -p "$(dirname "$HASH_FILE")"
+          printf '%s\n' "$new_hash" > "$HASH_FILE"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "无实际文件差异，不提交"
+            exit 0
+          fi
+          git commit -m "chore(control): sync ${SRC_FILE} from ${SRC_REPO}@${SRC_REF} (${{ github.run_number }})"
+          git pull --rebase origin "${{ github.ref_name }}" || true
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Summary
+        run: |
+          {
+            echo "## CFPilot control sync"
+            echo "- 源文件：\`${{ env.SRC_REPO }}/${{ env.SRC_FILE }}@\`${{ env.SRC_REF }}"
+            echo "- 上游 SHA256：\`${{ env.new_hash }}\`"
+            echo "- 是否更新：${{ steps.check.outputs.changed }}"
+            echo "- 强制执行：${{ steps.check.outputs.force }}"
+          } >> "$GITHUB_STEP_SUMMARY"
