@@ -1,0 +1,20 @@
+{
+  "name": "cfpppppp",
+  "main": "./_worker.js",
+  "compatibility_date": "2026-01-20",
+  "vars": {
+    "UUID": "8e8afefc-42dd-4d27-a745-10b04432daaa",
+    "WS_PATH": "/cfpddddd",
+    "ENABLE_TROJAN": "true",
+    "ENABLE_XHTTP": "true",
+    "DATA_HOST": "https://cfpeeeee.250316.dpdns.org",
+    "PANEL_PATH": "/cfpddddd",
+    "PANEL_PASSWORD": "816816"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "e2750dbede19472baa842f3ac42705af"
+    }
+  ]
+}
